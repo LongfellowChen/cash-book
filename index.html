@@ -112,6 +112,35 @@ a{color:#a64c14}
  .stats strong{font-size:16px}.month button{min-width:54px;padding:6px}.month h2{font-size:18px}
  .rec{flex-wrap:wrap;gap:4px 8px}.rec .info{flex:1 1 50%}
 }
+
+.ledger{margin:0;font-variant-numeric:tabular-nums}
+.ledger>div{display:flex;justify-content:space-between;align-items:baseline;gap:10px;padding:8px 2px;border-bottom:1px solid #f0e7dc}
+.ledger dt{flex:0 0 auto}
+.ledger dd{margin:0;font-weight:650;text-align:right;overflow-wrap:anywhere;min-width:0}
+.ledger .ledger-total{background:#edf4ef;border:0;border-radius:10px;padding:11px 10px;margin-top:8px;font-size:18px;font-weight:700;color:#254f43}
+.ledger .ledger-total dd{font-size:25px;font-weight:750;line-height:1.2}
+.ledger .ledger-total dd.negative{color:#bd3c2d}
+.ledger-diff{text-align:right;margin-top:6px}
+.monthly-head,.monthly-row{display:grid;grid-template-columns:1.15fr repeat(4,1fr);gap:6px;align-items:center}
+.monthly-head{padding:8px 6px;font-size:14px;color:#716256;text-align:right;border-bottom:1px solid #eadfd2}
+.monthly-head span:first-child{text-align:left}
+.monthly-row{width:100%;margin-top:6px;padding:10px 6px;border:1px solid #eadfd2;border-radius:11px;background:#fff;text-align:right;font-size:15px;font-variant-numeric:tabular-nums}
+.monthly-row>span{min-width:0;overflow-wrap:anywhere}
+.monthly-row .mr-month{text-align:left;font-weight:700}
+.monthly-row .mr-end{font-weight:700}
+.monthly-row small{display:none}
+.monthly-row[aria-current=true]{background:#fff4e8;border-color:#c98b60}
+.monthly-row:hover{background:#fcf3e9}
+@media(max-width:600px){
+ .monthly-head{display:none}
+ .monthly-row{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;text-align:left;padding:10px}
+ .monthly-row .mr-month{grid-column:1/-1;border-bottom:1px solid #eadfd2;padding-bottom:5px;display:flex;justify-content:space-between}
+ .monthly-row .mr-month:after{content:'查看 ›';font-size:13px;font-weight:400;color:#a64c14}
+ .monthly-row small{display:block;font-size:13px;color:#716256;font-weight:400}
+}
+@media(max-width:359px){
+ .ledger{font-size:16px}.ledger .ledger-total{font-size:16px}.ledger .ledger-total dd{font-size:22px}
+}
 </style>
 </head>
 <body>
@@ -281,20 +310,77 @@ function openingDialog(){
  };
 }
 
+function monthLedger(mo){
+ const start=db.openingDate||'',opening=db.openingBalance||0;
+ if(start&&mo<start.slice(0,7))return {month:mo,carry:0,income:0,expense:0,balance:0,end:0,before:true,excluded:db.records.filter(r=>r.date.startsWith(mo)).length};
+ const [y,m]=mo.split('-').map(Number);
+ const prev=new Date(Date.UTC(y,m-1,0)).toISOString().slice(0,10);
+ const carry=start&&mo===start.slice(0,7)?opening:cumulative(prev).balance;
+ const included=db.records.filter(r=>r.date.startsWith(mo)&&(!start||r.date>=start));
+ const s=stats(included);
+ return {...s,month:mo,carry,end:round(carry+s.income-s.expense),before:false,excluded:db.records.filter(r=>r.date.startsWith(mo)).length-included.length};
+}
+function monthlyLedger(){
+ const current=today().slice(0,7),start=db.openingDate||'';
+ const dates=db.records.filter(r=>!start||r.date>=start).map(r=>r.date.slice(0,7));
+ let first=start?start.slice(0,7):dates.reduce((a,b)=>b<a?b:a,current);
+ if(first>current)first=current;
+ const out=[];
+ // Guard against accidental extremely old dates.
+ for(let mo=first;mo<=current;mo=shiftMonth(mo,1)){
+  const prev=out[out.length-1];
+  if(!prev)out.push(monthLedger(mo));
+  else{
+   const s=stats((monthlyGroups.get(mo)||[]));
+   out.push({...s,month:mo,carry:prev.end,end:round(prev.end+s.income-s.expense),before:false,excluded:0});
+  }
+ }
+ return out;
+}
+let monthlyGroups=new Map(),monthlyExpanded=false;
+function monthlyRows(){
+ const start=db.openingDate||'';
+ monthlyGroups=new Map();
+ for(const r of db.records){
+  if(start&&r.date<start)continue;
+  const k=r.date.slice(0,7);
+  if(!monthlyGroups.has(k))monthlyGroups.set(k,[]);
+  monthlyGroups.get(k).push(r);
+ }
+ return monthlyLedger();
+}
+function monthlyHTML(){
+ const rows=monthlyRows().reverse(),current=today().slice(0,7);
+ let visible=monthlyExpanded?rows:rows.slice(0,12);
+ return '<section class="card" id="monthlyLedger"><h2 style="font-size:20px">每月結餘表</h2><p class="hint" style="margin:6px 0 10px">每個月的月底餘額會成為下個月的上月結餘。點選月份可查看該月紀錄。</p>'+ 
+ '<div class="monthly-head" aria-hidden="true"><span>月份</span><span>上月結餘</span><span>收入</span><span>支出</span><span>月底餘額</span></div>'+
+ visible.map(r=>{const [y,m]=r.month.split('-').map(Number);return '<button type="button" class="monthly-row" data-action="goto-month" data-month="'+r.month+'"'+(r.month===month?' aria-current="true"':'')+'>'+
+ '<span class="mr-month"><span>'+y+'年'+m+'月'+(r.month===current?' <span class="tag">本月</span>':'')+'</span></span>'+
+ '<span><small>上月結餘</small>'+money(r.carry)+'</span>'+
+ '<span class="in"><small>收入</small>'+money(r.income)+'</span>'+
+ '<span class="out"><small>支出</small>'+money(r.expense)+'</span>'+
+ '<span class="mr-end"><small>月底餘額</small>'+money(r.end)+'</span></button>';}).join('')+
+ (rows.length>12?'<button type="button" class="btn" data-action="monthly-toggle" style="width:100%;margin-top:10px">'+(monthlyExpanded?'只顯示最近 12 個月':'顯示全部 '+rows.length+' 個月')+'</button>':'')+
+ '</section>';
+}
+
 function homeHTML(){
  const records=ordered(db.records.filter(r=>r.date.startsWith(month)));
  const s=stats(records),[y,m]=month.split('-').map(Number);
- const currentMonth=today().slice(0,7),period=month===currentMonth?'本月':m+'月';
- let endNote='';
- if(month<currentMonth){
-  const [yy,mm]=month.split('-').map(Number);
-  const last=month+'-'+String(new Date(Date.UTC(yy,mm,0)).getUTCDate()).padStart(2,'0');
-  const end=cumulative(last);
-  endNote='<div class="month-end"><span>'+m+'月底累計</span><strong id="monthEnd">'+(end.before?'起始日期之前':money(end.balance))+'</strong></div>';
- }
- let h=cumulativeHTML()+'<section class="card"><div class="month"><button class="btn" data-action="prev" aria-label="上個月">‹ 上月</button><h2 id="monthLabel">'+y+'年'+m+'月</h2><button class="btn" data-action="next" aria-label="下個月">下月 ›</button></div>'+
- '<div class="stats"><div><span>'+period+'收入</span><strong class="in" id="income">'+money(s.income)+'</strong></div><div><span>'+period+'支出</span><strong class="out" id="expense">'+money(s.expense)+'</strong></div><div><span>'+period+'結餘</span><strong id="balance">'+money(s.balance)+'</strong></div></div>'+endNote+(records.some(r=>r.date>today())?'<p class="hint" id="monthFuture" style="margin-top:10px">此月份的收支統計包含未來日期的紀錄；上方累計結餘只計算到今天。</p>':'')+
- (month!==today().slice(0,7)?'<button class="current" data-action="current">回到本月</button>':'')+'</section>';
+ const currentMonth=today().slice(0,7),l=monthLedger(month);
+ const future=db.records.filter(r=>r.date>today()&&r.date.slice(0,7)<=month&&(!db.openingDate||r.date>=db.openingDate));
+ let note='';
+ if(l.before)note='這個月份早於起始日期 '+esc(db.openingDate)+'，不計入結餘。';
+ else if(db.openingDate&&month===db.openingDate.slice(0,7))note='從起始日期 '+esc(db.openingDate)+' 開始，上月結餘帶入起始金額 '+money(db.openingBalance||0)+'。'+(l.excluded?'起始日期之前的 '+l.excluded+' 筆紀錄未計入。':'');
+ let h=cumulativeHTML()+'<section class="card" id="monthCard"><div class="month"><button class="btn" data-action="prev" aria-label="上個月">‹ 上月</button><h2 id="monthLabel">'+y+'年'+m+'月</h2><button class="btn" data-action="next" aria-label="下個月">下月 ›</button></div>'+
+ '<dl class="ledger"><div><dt>上月結餘</dt><dd id="carry">'+money(l.carry)+'</dd></div>'+
+ '<div><dt>＋ 本月收入</dt><dd class="in" id="income">'+money(l.income)+'</dd></div>'+
+ '<div><dt>－ 本月支出</dt><dd class="out" id="expense">'+money(l.expense)+'</dd></div>'+
+ '<div class="ledger-total"><dt>＝ 本月底餘額</dt><dd id="monthEnd" class="'+(l.end<0?'negative':'')+'">'+money(l.end)+'</dd></div></dl>'+
+ '<p class="hint ledger-diff">本月收支差額 <span id="balance">'+money(l.balance)+'</span></p>'+
+ (note?'<p class="hint" id="monthStartNote" style="margin-top:8px">'+note+'</p>':'')+
+ (future.length&&!l.before?'<p class="hint" id="monthFuture" style="margin-top:8px">以上包含 '+future.length+' 筆未來日期的紀錄，因此本月底餘額是預估金額；上方累計結餘只計算到今天（'+money(cumulative().balance)+'）。</p>':'')+
+ (month!==currentMonth?'<button class="current" data-action="current">回到本月</button>':'')+'</section>';
  if(!db.categories[draft.type].includes(draft.category))draft.category=db.categories[draft.type][0];
  h+='<section class="card">'+formHTML(draft,'entry')+'</section>';
  h+='<h2 class="section">'+m+'月紀錄</h2><div id="recordList">';
@@ -313,7 +399,7 @@ function homeHTML(){
  const total=breakdown==='income'?s.income:s.expense;
  if(!sums.size)h+='<p class="empty">這個月沒有'+NAMES[breakdown]+'</p>';
  for(const [c,v] of [...sums].sort((a,b)=>b[1]-a[1])){const p=total?v/total*100:0;h+='<div class="cat"><div class="line"><span>'+esc(c)+'</span><span>'+money(v)+'（'+Math.round(p)+'%）</span></div><div class="track"><div class="fill '+(breakdown==='income'?'inbg':'')+'" style="width:'+p.toFixed(2)+'%"></div></div></div>';}
- return h+'</section>';
+ return h+'</section>'+monthlyHTML();
 }
 function settingsHTML(){
  let h='<section class="card" id="openingSettings"><div class="between" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="font-size:20px">起始金額</h2><button type="button" class="btn" data-action="opening">設定起始金額</button></div><p style="margin-top:8px">起始金額 '+money(db.openingBalance||0)+'・'+(db.openingDate?'從 '+esc(db.openingDate)+' 開始':'計算全部紀錄')+'</p><p class="hint" style="margin-top:6px">起始金額是開始記帳時手上的錢，預設為 0。累計結餘＝起始金額＋截至今天的收入－截至今天的支出。</p></section>';
@@ -322,7 +408,7 @@ function settingsHTML(){
   h+='<h3 style="margin-top:16px">'+NAMES[k]+'</h3><div class="manage">'+db.categories[k].map((c,i)=>'<button class="btn" data-action="cat-edit" data-type="'+k+'" data-index="'+i+'">'+esc(c)+'</button>').join('')+'<button class="btn" data-action="cat-add" data-type="'+k+'">＋ 新增分類</button></div>';
  }
  h=h.replace(/<\/div>$/,'</div>')+'</section>';
- h+='<section class="card"><h2 style="font-size:20px;margin-bottom:12px">匯出與備份</h2><div class="row"><button class="btn" data-action="csv">匯出 CSV</button><button class="btn primary" data-action="backup">下載 JSON 備份</button><button class="btn" data-action="restore">從 JSON 備份還原</button></div><p class="hint" style="margin-top:10px">CSV 會匯出起始金額與全部月份的紀錄。資料儲存在這台裝置的瀏覽器中。連結下方的「雲端同步」後，可以存到你自己的 Google 雲端硬碟，請仍定期備份。</p></section>';
+ h+='<section class="card"><h2 style="font-size:20px;margin-bottom:12px">匯出與備份</h2><div class="row"><button class="btn" data-action="csv">匯出 CSV</button><button class="btn primary" data-action="backup">下載 JSON 備份</button><button class="btn" data-action="restore">從 JSON 備份還原</button></div><p class="hint" style="margin-top:10px">CSV 會匯出起始金額、全部月份的紀錄與每月結餘表。資料儲存在這台裝置的瀏覽器中。連結下方的「雲端同步」後，可以存到你自己的 Google 雲端硬碟，請仍定期備份。</p></section>';
  const old=oldRecords();
  if(old.length){
   const ids=new Set(db.records.map(r=>r.id)),n=old.filter(r=>!ids.has(r.id)).length;
@@ -367,6 +453,13 @@ document.addEventListener('click',e=>{
   if(a==='breakdown')breakdown=b.dataset.type;
   const y=window.scrollY;render();window.scrollTo(0,y);return;
  }
+ if(a==='goto-month'){
+  syncDraft();month=b.dataset.month;render();
+  $('#monthCard').scrollIntoView({block:'start'});return;
+ }
+ if(a==='monthly-toggle'){
+  syncDraft();monthlyExpanded=!monthlyExpanded;const y=window.scrollY;render();window.scrollTo(0,y);return;
+ }
  syncDraft();
  if(a==='opening'){openingDialog();return;}
  if(a==='edit'){const r=db.records.find(r=>r.id===b.dataset.id);if(!r)return;editing=r.id;openDialog('<h2 style="margin-bottom:12px">編輯紀錄</h2>'+formHTML(r,'editForm'));return;}
@@ -394,6 +487,8 @@ document.addEventListener('click',e=>{
   const rows=[['日期','類型','金額','分類','備註','範例']];
   rows.push([db.openingDate||'','起始金額',db.openingBalance||0,'',db.openingDate?'從這天（含當天）開始計算累計結餘':'計算全部紀錄的累計結餘','']);
   for(const r of ordered(db.records))rows.push([r.date,NAMES[r.type],r.amount,r.category,r.note,r.example?'是':'']);
+  rows.push([],['每月結餘表'],['月份','上月結餘','收入','支出','月底餘額']);
+  for(const r of monthlyRows())rows.push([r.month,r.carry,r.income,r.expense,r.end]);
   download('\ufeff'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n','收支記帳-'+today()+'.csv','text/csv;charset=utf-8');toast('已匯出 CSV');return;
  }
  if(a==='backup'){if(loadError!==null){toast('請先下載原始資料');return;}download(JSON.stringify({...db,openingBalance:db.openingBalance||0,openingDate:db.openingDate||''},null,2),'收支記帳-備份-'+today()+'.json','application/json');toast('已下載備份');return;}
